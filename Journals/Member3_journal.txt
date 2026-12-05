@@ -1,0 +1,3 @@
+Activity journal - Member3
+Format: Mon DD, HH:MM: what you did
+

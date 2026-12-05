@@ -1,0 +1,5 @@
+Activity journal - Sama Almallak
+Format: Mon DD, HH:MM: what you did
+
+Dec 5, 23:30: read the project description, set up the repository and folder structure.
+Dec 5, 23:45: generated the first version of the simulator core with an AI assistant (see Report/AI_usage_log.md); started reviewing it.
