@@ -1,4 +1,10 @@
+# build outputs
 Source Code/*.o
 Source Code/femtomas
-Source Code/femtomas.exe
+Source Code/femtomas_gui
+Source Code/*.exe
+Source Code/SDL2.dll
+# SDL2 is downloaded by build.ps1
+Source Code/gui/SDL2-*/
+Source Code/gui/SDL2.zip
 *.zip

@@ -9,24 +9,42 @@ Team
 
 Build and run
 -------------
-  cd "Source Code"
-  make                       # needs g++ with C++17
-  ./femtomas ../Test/test2_loop.asm --data ../Test/test2_loop.dat
-  make test                  # runs the three test programs
+  Windows (PowerShell, needs g++ e.g. WinLibs):
+    cd "Source Code"
+    powershell -ExecutionPolicy Bypass -File .\build.ps1
+    .\femtomas_gui.exe                                   # GUI version
+    .\femtomas.exe ..\Test\test2_loop.asm --data ..\Test\test2_loop.dat   # console
 
-  Options:
+  Linux / macOS:
+    cd "Source Code"
+    make          # console version
+    make gui      # GUI version (needs SDL2 installed)
+    make test     # runs the three test programs
+
+  Console options:
     --start N        starting address of the program (default 0)
     --data FILE      initial memory: one "address value" per line
     --trace          print RS / ROB / register status / registers every cycle
     --step           same as --trace, waits for Enter after each cycle
-    --config FILE    hardware organization (bonus #3)
     --max-cycles N   safety limit (default 100000)
   Use "-" as the program name to type/paste the program on standard input.
 
+  GUI: type or open a program and its data, press "Load / Reset", then
+  "Step >" / "< Back" one cycle at a time, "Auto-play", or "Run to end".
+  It shows the timing table, all reservation stations, the ROB, the register
+  file with the register status table, memory, and the performance numbers.
+
 Bonus features
 --------------
-  #5  Assembly parser with labels for branch targets and CALL       - done
-  #3  Variable hardware organization (RS counts, latencies, ROB)    - in progress (Person B)
+  #1 + #2  Educational GUI (Dear ImGui + SDL2): step forward/back cycle by
+           cycle while watching every reservation station, the ROB, the
+           register status table, the register file and memory     - done
+  #5       Assembly parser with labels for branch targets and CALL - done
+
+Third-party libraries (GUI only, not part of the simulator logic)
+-----------------------------------------------------------------
+  Dear ImGui 1.91.5 (MIT license)  - Source Code/gui/imgui/
+  SDL2 2.30.10 (zlib license)      - downloaded by build.ps1
 
 Assumptions (release notes)
 ---------------------------

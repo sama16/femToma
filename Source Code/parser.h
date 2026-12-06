@@ -1,27 +1,29 @@
-// parser.h - assembly program parser (with labels) and data-file parser
+// parser.h - reads assembly programs and data files
 #pragma once
 #include "isa.h"
 #include <cstdint>
 #include <string>
-#include <utility>
 #include <vector>
 
+// A whole program, ready to simulate
 struct Program {
-    std::vector<Instr> code;   // code[i] lives at address start + i
-    uint16_t start = 0;        // starting address (word address)
-    std::vector<std::string> source;  // original text of each instruction (for display)
+    std::vector<Instruction> code;    // code[i] is stored at address start + i
+    std::vector<std::string> source;  // the original text of each instruction
+    int start = 0;                    // starting address
 };
 
-using DataInit = std::vector<std::pair<uint16_t, uint16_t>>;  // (address, value)
+// One value to put in memory before the program starts
+struct DataItem {
+    uint16_t address;
+    uint16_t value;
+};
 
-// Parses assembly text. Supports:
-//   - labels ("loop:"), alone on a line or before an instruction
-//   - comments starting with '#' or ';'
-//   - case-insensitive mnemonics/registers, decimal / 0x-hex / negative numbers
-//   - BEQ and CALL targets given as a label or as a numeric offset
-// Returns false and fills err on the first error.
-bool parseProgram(const std::string& text, uint16_t start, Program& out, std::string& err);
+// Assembly syntax accepted:
+//   loop:  ADD R1, R2, R3     # comment     (labels and # or ; comments)
+//          LOAD R1, -2(R3)                  (numbers: 12, -3, 0x1F)
+//          BEQ R1, R0, loop                 (label or number as target)
+// Returns false and sets 'error' if something is wrong.
+bool parseProgram(const std::string& text, int start, Program& program, std::string& error);
 
-// Parses a data file. One item per line: "address value", "address: value"
-// or "address, value". Comments with '#' or ';'.
-bool parseData(const std::string& text, DataInit& out, std::string& err);
+// Data file: one "address value" pair per line (":" or "," also allowed)
+bool parseData(const std::string& text, std::vector<DataItem>& data, std::string& error);

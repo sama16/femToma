@@ -1,11 +1,13 @@
-// tomasulo.h - cycle-level simulator of a single-issue out-of-order 16-bit
-// processor using Tomasulo's algorithm with a reorder buffer (speculation).
+// tomasulo.h - the Tomasulo simulator (with a reorder buffer)
 //
-// Stages simulated per instruction: ISSUE -> EXECUTE -> WRITE -> COMMIT.
-// Inside one simulated cycle the stages are evaluated in the order
-//   commit, write, execute, issue
-// and every "this result becomes usable" event is stamped with cycle+1, so a
-// value broadcast in cycle c can only be used for execution starting in c+1.
+// Every instruction goes through 4 stages:
+//     ISSUE  ->  EXECUTE  ->  WRITE  ->  COMMIT
+//
+// step() simulates ONE clock cycle. Inside a cycle the stages are done in
+// the order  commit, write, execute, issue. Anything that becomes available
+// in cycle c (a written result, a freed station) can be used from cycle c+1.
+//
+// All the processor state is public so that the GUI can display it.
 #pragma once
 #include "config.h"
 #include "isa.h"
@@ -14,82 +16,108 @@
 #include <cstdint>
 #include <ostream>
 #include <set>
-#include <string>
 #include <vector>
 
-// One entry per *dynamic* (issued) instruction: the timing table row.
-struct DynInstr {
-    int staticIdx = -1;   // index into Program::code
-    uint16_t pc = 0;
-    long issue = -1, execStart = -1, execEnd = -1, write = -1, commit = -1;
-    bool flushed = false;  // squashed by a branch misprediction
-};
-
-struct ReservationStation {
-    UnitType type = UnitType::ADDSUB;
-    int idInType = 0;         // e.g. AddSub1, AddSub2 (for printing)
-    bool busy = false;
-    long freeAt = 0;          // cycle from which a freed station can be reused
-
-    int dyn = -1;             // index into history
-    int rob = -1;             // destination ROB tag
-    Op op = Op::ADD;
-    uint16_t Vj = 0, Vk = 0;  // operand values
-    int Qj = -1, Qk = -1;     // ROB tags producing the operands (-1 = value ready)
-    long readyJ = 0, readyK = 0;  // first cycle each operand may be used
-    int imm = 0;
-
-    bool started = false, finished = false;
+// One row of the output table: the cycle numbers of one issued instruction.
+// (-1 means "has not happened yet")
+struct TimingRow {
+    int index = -1;      // which instruction of the program (position in Program::code)
+    int pc = 0;          // its address
+    long issue = -1;
+    long execStart = -1;
     long execEnd = -1;
-    uint16_t result = 0;      // value to write / store address / RET target
-    bool taken = false;       // BEQ outcome
-    uint16_t target = 0;      // BEQ target
+    long write = -1;
+    long commit = -1;
+    bool flushed = false;  // thrown away because of a branch misprediction
 };
 
+// A reservation station: holds one instruction until it can execute.
+struct ReservationStation {
+    Unit unit = UNIT_ADDSUB;
+    int number = 1;        // AddSub1, AddSub2, ...
+    bool busy = false;
+    long freeFrom = 0;     // a freed station can be reused from this cycle
+
+    Op op = OP_ADD;
+    int row = -1;          // its row in the timing table
+    int robIndex = -1;     // the ROB entry it will write to
+    int imm = 0;           // offset
+
+    // Two source operands, J and K. Each one is either
+    //   ready:    Q = -1 and V holds the value, or
+    //   waiting:  Q = the ROB entry that will produce the value.
+    uint16_t Vj = 0, Vk = 0;
+    int Qj = -1, Qk = -1;
+    long jReadyFrom = 0, kReadyFrom = 0;  // first cycle the value may be used
+
+    bool started = false;  // execution has started
+    bool finished = false; // execution has finished (result computed)
+    long execEnd = -1;     // cycle in which execution finishes
+
+    uint16_t result = 0;   // value to write (or store address, or RET target)
+    bool taken = false;    // BEQ: was the branch taken?
+    uint16_t target = 0;   // BEQ: where it jumps if taken
+};
+
+// One entry of the reorder buffer (ROB).
 struct ROBEntry {
     bool busy = false;
-    long freeAt = 0;
-    int dyn = -1;
-    Op op = Op::ADD;
-    int dest = -1;            // destination register (-1 = none)
-    bool ready = false;       // result written (WRITE stage done)
+    long freeFrom = 0;
+    Op op = OP_ADD;
+    int row = -1;            // its row in the timing table
+    int dest = -1;           // destination register (-1 = none)
+    bool ready = false;      // the WRITE stage is done
     long writeCycle = -1;
-    uint16_t value = 0;       // register value, or store data
-    bool addrKnown = false;   // STORE: address computed
-    uint16_t addr = 0;        // STORE: memory address
-    bool taken = false;       // BEQ: actual outcome
-    uint16_t target = 0;      // BEQ: taken target
+    uint16_t value = 0;      // result (for a STORE: the data to store)
+    bool addressKnown = false;  // STORE: has the address been computed?
+    uint16_t address = 0;       // STORE: memory address
+    bool taken = false;      // BEQ: actual outcome
+    uint16_t target = 0;     // BEQ: target if taken
 };
 
 struct Stats {
     long cycles = 0;
-    long committed = 0;
-    long branches = 0;     // committed conditional branches
-    long mispredicts = 0;  // committed BEQs that were taken (predictor = always not taken)
-    long flushed = 0;      // instructions squashed
+    long committed = 0;    // instructions completed
+    long branches = 0;     // BEQs committed
+    long mispredicts = 0;  // BEQs that were taken (we always predict NOT taken)
+    long flushed = 0;      // instructions thrown away
 };
 
 class Simulator {
 public:
-    Simulator(const Program& prog, const HwConfig& cfg, const DataInit& data);
+    Simulator(const Program& program, const HwConfig& config, const std::vector<DataItem>& data);
 
-    // Simulates one clock cycle. Returns true when the program has finished.
-    bool step();
-    void run();
+    bool step();  // simulate one cycle; returns true when the program is finished
+    void run();   // simulate until the end
+    void printState(std::ostream& out) const;  // text dump used by --trace
 
-    bool finished() const { return done_; }
-    bool hitCycleLimit() const { return hitLimit_; }
-    long cycle() const { return cyc_; }
-    const Stats& stats() const { return stats_; }
-    const std::vector<DynInstr>& history() const { return hist_; }
-    const Program& program() const { return prog_; }
+    // ---------------- processor state ----------------
+    Program program;
+    HwConfig config;
 
-    uint16_t reg(int r) const { return regs_[r]; }
-    uint16_t mem(uint16_t a) const { return mem_[a]; }
-    const std::set<uint16_t>& touchedAddresses() const { return touched_; }
+    std::vector<uint16_t> memory;      // 65536 words
+    std::set<uint16_t> usedAddresses;  // addresses loaded from the data file or stored to
 
-    // Dumps reservation stations, ROB, register status and register file.
-    void printState(std::ostream& os) const;
+    uint16_t regs[NUM_REGS];       // register file
+    int regStatus[NUM_REGS];       // register status table: ROB entry that will write it, or -1
+
+    std::vector<ReservationStation> stations;
+    std::vector<ROBEntry> rob;     // circular buffer
+    int robHead = 0;               // oldest instruction
+    int robTail = 0;               // next free entry
+    int robCount = 0;
+
+    std::vector<TimingRow> rows;   // timing table, one row per issued instruction
+    Stats stats;
+
+    int pc = 0;                    // next instruction to issue
+    long cycle = 0;                // current cycle
+    bool waitingForRet = false;    // issue is stopped until a RET knows its target
+    bool noIssueThisCycle = false; // set after a flush or a RET: issue restarts next cycle
+    bool storeCommitting = false;  // a STORE is writing memory in the commit stage
+    long storeCommitEnd = -1;      // the cycle that store write finishes
+    bool done = false;
+    bool hitCycleLimit = false;
 
 private:
     void commitStage();
@@ -97,37 +125,15 @@ private:
     void executeStage();
     void issueStage();
 
-    void doWrite(ReservationStation& rs);
-    void compute(ReservationStation& rs);
-    bool loadMayStart(const ReservationStation& rs) const;
-    void readOperand(int r, uint16_t& V, int& Q, long& ready) const;
+    void writeResult(ReservationStation& rs);
+    void computeResult(ReservationStation& rs);
+    bool loadCanStart(const ReservationStation& rs) const;
+    void readOperand(int reg, uint16_t& V, int& Q, long& readyFrom) const;
     void retireHead();
-    void flushAll();
-    bool inProgram(int pc) const;
-    bool needsJ(Op op) const;
-    bool needsK(Op op) const;
-
-    Program prog_;
-    HwConfig cfg_;
-
-    std::vector<uint16_t> mem_;
-    std::set<uint16_t> touched_;
-    uint16_t regs_[NUM_REGS] = {0};
-    int rat_[NUM_REGS];  // register status: ROB tag or -1
-
-    std::vector<ReservationStation> rs_;
-    std::vector<ROBEntry> rob_;
-    int head_ = 0, tail_ = 0, robCount_ = 0;
-
-    std::vector<DynInstr> hist_;
-    Stats stats_;
-
-    int pc_ = 0;                  // next instruction to issue
-    long cyc_ = 0;
-    bool retStall_ = false;       // issue waits until a RET resolves its target
-    bool noIssueThisCycle_ = false;
-    bool storeCommitting_ = false;
-    long storeCommitEnd_ = -1;
-    bool done_ = false;
-    bool hitLimit_ = false;
+    void flushEverything();
+    bool insideProgram(int address) const;
 };
+
+// Which source operands an instruction must have before it can START executing
+bool needsJ(Op op);
+bool needsK(Op op);

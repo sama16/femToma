@@ -12,3 +12,16 @@ and what we changed/tested. Add an entry every time anyone uses AI.
   (isa, parser with labels, Tomasulo + ROB core, CLI, --trace/--step); three test
   programs; readme assumptions; this work split.
 - Our review/testing: (fill in - what you checked by hand, bugs you found, what you changed)
+
+## Entry 2 - Sama, Dec 6 2026
+- Tool: Claude (Anthropic)
+- Prompt: "as we are 3 one the bounces are required so i need to implemment 3 ... Dear ImGui +
+  SDL2 ... can you do that also i want the code itself to be very simple and student friendly
+  can you change the code but without affecting the functionality of the code as well"
+- Produced: simplified rewrite of isa/parser/tomasulo/main (plain enums and structs,
+  public simulator state, comments on every rule); the GUI in gui/gui_main.cpp;
+  build.ps1 for Windows.
+- How it was checked: the simplified version was compared with the original on the
+  3 test programs and 300 randomly generated programs (full per-cycle trace output):
+  identical output in every case. GUI screenshots checked against the console table.
+- Our review/testing: (fill in)

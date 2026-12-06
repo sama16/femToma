@@ -1,30 +1,60 @@
-// isa.h - femTomas instruction set (RiSC-16 inspired, 16-bit words, R0..R7)
+// isa.h - the femTomas instruction set
+//
+// A tiny 16-bit RISC machine (inspired by RiSC-16):
+//   - 8 registers R0..R7, each 16 bits. R0 is always 0.
+//   - memory is word addressable with 16-bit addresses (65536 words).
+//   - 9 instructions: LOAD STORE BEQ CALL RET ADD SUB NOR MUL
 #pragma once
 #include <cstdint>
 #include <string>
 
-enum class Op { LOAD, STORE, BEQ, CALL, RET, ADD, SUB, NOR, MUL };
+const int NUM_REGS = 8;
 
-// Functional-unit classes. Each class has its own pool of reservation
-// stations, and every reservation station owns a dedicated functional unit.
-enum class UnitType { LOAD = 0, STORE, BEQ, CALLRET, ADDSUB, NOR, MUL, COUNT };
-
-constexpr int NUM_UNIT_TYPES = static_cast<int>(UnitType::COUNT);
-constexpr int NUM_REGS = 8;
-
-struct Instr {
-    Op op = Op::ADD;
-    int rA = 0, rB = 0, rC = 0;  // register numbers (meaning depends on op)
-    int imm = 0;                 // offset (LOAD/STORE/BEQ/CALL), already sign-correct
-    int line = 0;                // source line, for error messages
-
-    std::string toString() const;
+// The 9 instructions
+enum Op {
+    OP_LOAD,   // LOAD  rA, offset(rB)   rA = Mem[rB + offset]
+    OP_STORE,  // STORE rA, offset(rB)   Mem[rB + offset] = rA
+    OP_BEQ,    // BEQ   rA, rB, offset   if (rA == rB) PC = PC + 1 + offset
+    OP_CALL,   // CALL  label            R1 = PC + 1, PC = label
+    OP_RET,    // RET                    PC = R1
+    OP_ADD,    // ADD   rA, rB, rC       rA = rB + rC
+    OP_SUB,    // SUB   rA, rB, rC       rA = rB - rC
+    OP_NOR,    // NOR   rA, rB, rC       rA = ~(rB | rC)
+    OP_MUL     // MUL   rA, rB, rC       rA = low 16 bits of rB * rC
 };
 
-UnitType unitFor(Op op);
-const char* opName(Op op);
-const char* unitName(UnitType t);
+// The 7 kinds of functional units (each has its own reservation stations).
+// NOTE: keep this order - the simulator visits stations in this order.
+enum Unit {
+    UNIT_LOAD,
+    UNIT_STORE,
+    UNIT_BEQ,
+    UNIT_CALLRET,  // CALL and RET share one unit
+    UNIT_ADDSUB,   // ADD and SUB share one unit
+    UNIT_NOR,
+    UNIT_MUL,
+    NUM_UNITS
+};
 
-// Sign-extended 16-bit arithmetic helpers
-inline uint16_t u16(int v) { return static_cast<uint16_t>(v & 0xFFFF); }
-inline int16_t s16(uint16_t v) { return static_cast<int16_t>(v); }
+// One decoded instruction
+struct Instruction {
+    Op op = OP_ADD;
+    int rA = 0;
+    int rB = 0;
+    int rC = 0;
+    int imm = 0;   // the offset for LOAD / STORE / BEQ / CALL
+    int line = 0;  // line number in the source file
+};
+
+Unit unitOf(Op op);              // which functional unit runs this instruction
+std::string opName(Op op);       // "LOAD", "ADD", ...
+std::string unitName(Unit unit); // "Load", "AddSub", ...
+std::string toText(const Instruction& ins);  // e.g. "ADD R1, R2, R3"
+
+// Does this instruction write a register? (LOAD, ADD, SUB, NOR, MUL, CALL)
+// Returns the register number, or -1 if it writes no register.
+int destRegister(const Instruction& ins);
+
+// 16-bit helpers: all values wrap around at 16 bits, like real hardware.
+inline uint16_t to16(int value) { return (uint16_t)(value & 0xFFFF); }
+inline int16_t asSigned(uint16_t value) { return (int16_t)value; }
