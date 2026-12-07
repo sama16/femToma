@@ -12,7 +12,7 @@ Team: Sama Almallak, Member 2, Member 3
 
 ## 2. Bonus features  (Person A)
 - #5 Assembly parser with labels (two-pass assembler)
-- #1 + #2 Educational GUI (Dear ImGui + SDL2): step / back / auto-play / run,
+- #1 + #2 Educational desktop GUI (Dear ImGui + SDL2): load / step / run to end,
   live tables for reservation stations, ROB, register status, registers, memory
 
 ## 3. AI assistance  (Person C collects, everyone contributes)

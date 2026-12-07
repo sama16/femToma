@@ -29,14 +29,15 @@ Build and run
     --max-cycles N   safety limit (default 100000)
   Use "-" as the program name to type/paste the program on standard input.
 
-  GUI: type or open a program and its data, press "Load / Reset", then
-  "Step >" / "< Back" one cycle at a time, "Auto-play", or "Run to end".
+  GUI (desktop app): type a program and its data (or click Test 1/2/3),
+  press "Load", then "Step" one cycle at a time or "Run". The buttons
+  Timing / Stations / ROB / Registers / Memory / Results choose the table shown.
   It shows the timing table, all reservation stations, the ROB, the register
   file with the register status table, memory, and the performance numbers.
 
 Bonus features
 --------------
-  #1 + #2  Educational GUI (Dear ImGui + SDL2): step forward/back cycle by
+  #1 + #2  Educational desktop GUI (Dear ImGui + SDL2): step cycle by
            cycle while watching every reservation station, the ROB, the
            register status table, the register file and memory     - done
   #5       Assembly parser with labels for branch targets and CALL - done

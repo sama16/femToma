@@ -22,14 +22,13 @@ Files: `Test/`, `gui/gui_main.cpp` (small improvements)
 - [ ] Write 2 more test programs: (a) one that fills the 8-entry ROB,
       (b) a store followed by loads to the same and a different address
 - [ ] Hand-check one of them cycle by cycle in the GUI and note any bug
-- [ ] Add one small GUI feature of your own (ideas: memory "watch address" box,
-      highlight the ROB head row, a "Save results to file" button)
+- [ ] Add one small GUI feature of your own (ideas: a "Back" button, colour the
+      cells that changed this cycle, a "Save results to file" button)
 - [ ] Report section "Results" for all test programs
 
 ## Person C: report + documentation
 Files: `Report/`, `readme.txt`
 - [ ] User guide: full step-by-step example in the GUI with screenshots
-      (tip: `femtomas_gui.exe --cycle 18` opens test 2 already at cycle 18)
 - [ ] Discussion: misprediction rate of the loop, MUL latency, structural stalls
 - [ ] Collect everyone's AI prompts into `Report/AI_usage_log.md` and write the
       "AI assistance" section (required by the brief - be specific)
