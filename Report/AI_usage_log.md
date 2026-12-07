@@ -25,3 +25,13 @@ and what we changed/tested. Add an entry every time anyone uses AI.
   3 test programs and 300 randomly generated programs (full per-cycle trace output):
   identical output in every case. GUI screenshots checked against the console table.
 - Our review/testing: (fill in)
+
+## Entry 3 - Sama, Dec 7 2026
+- Tool: Claude (Anthropic)
+- Prompt: asked for bonus #3 (variable hardware organization) to be implemented.
+- Produced: loadConfigFile() in Source Code/config.cpp, which reads a file such as
+  Test/sample.cfg (ROB size; stations and cycles per unit; store memory cycles).
+- How it was checked: with Test/sample.cfg (the default values) all 3 tests give exactly the
+  same output as without --config; changing MUL to 6 cycles makes test 1 finish in 28 cycles
+  instead of 34; invalid files give an error with the line number.
+- Our review/testing: (fill in)

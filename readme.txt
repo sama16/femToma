@@ -26,6 +26,7 @@ Build and run
     --data FILE      initial memory: one "address value" per line
     --trace          print RS / ROB / register status / registers every cycle
     --step           same as --trace, waits for Enter after each cycle
+    --config FILE    hardware organization (bonus #3), e.g. ..\Test\sample.cfg
     --max-cycles N   safety limit (default 100000)
   Use "-" as the program name to type/paste the program on standard input.
 
@@ -41,6 +42,9 @@ Bonus features
            cycle while watching every reservation station, the ROB, the
            register status table, the register file and memory     - done
   #5       Assembly parser with labels for branch targets and CALL - done
+  #3       Variable hardware organization: --config FILE sets the number of
+           reservation stations and execution cycles of each unit, the ROB
+           size and the store memory-write cycles (see Test/sample.cfg) - done
 
 Third-party libraries (GUI only, not part of the simulator logic)
 -----------------------------------------------------------------
