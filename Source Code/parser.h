@@ -1,29 +1,31 @@
-// parser.h - reads assembly programs and data files
+// parser.h
+// reads the assembly program and the data file
+
 #pragma once
 #include "isa.h"
 #include <cstdint>
 #include <string>
 #include <vector>
 
-// A whole program, ready to simulate
+// the whole program after it is read
 struct Program {
-    std::vector<Instruction> code;    // code[i] is stored at address start + i
-    std::vector<std::string> source;  // the original text of each instruction
-    int start = 0;                    // starting address
+    std::vector<Instruction> code;    // the instructions
+    std::vector<std::string> source;  // the text of each instruction (for the tables)
+    int start = 0;                    // address of the first instruction
 };
 
-// One value to put in memory before the program starts
+// one memory value from the data file
 struct DataItem {
     uint16_t address;
     uint16_t value;
 };
 
-// Assembly syntax accepted:
-//   loop:  ADD R1, R2, R3     # comment     (labels and # or ; comments)
-//          LOAD R1, -2(R3)                  (numbers: 12, -3, 0x1F)
-//          BEQ R1, R0, loop                 (label or number as target)
-// Returns false and sets 'error' if something is wrong.
+// reads the program text, for example:
+//   loop:  ADD R1, R2, R3    # comment
+//          LOAD R1, 4(R2)
+//          BEQ R1, R0, loop
+// returns false and puts a message in error if something is wrong
 bool parseProgram(const std::string& text, int start, Program& program, std::string& error);
 
-// Data file: one "address value" pair per line (":" or "," also allowed)
+// reads the data file: one "address value" on each line
 bool parseData(const std::string& text, std::vector<DataItem>& data, std::string& error);

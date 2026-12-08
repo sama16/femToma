@@ -1,184 +1,195 @@
-// main.cpp - femTomas console version
+// main.cpp - the console version of femTomas
 //
-// Usage:
-//   femtomas program.asm [--data file.dat] [--start N] [--config file.cfg] [--max-cycles N]
+// How to run it:
+//   femtomas program.asm --data file.dat
+//   femtomas program.asm --data file.dat --start 100
+//   femtomas program.asm --data file.dat --config hardware.cfg
 //
-//   program.asm   the assembly program ("-" = type it in / paste it)
-//   --data F      initial memory values, one "address value" per line
-//   --start N     starting address of the program (default 0)
-//   --config F    hardware organization (bonus #3)
-//   (to watch the processor cycle by cycle, use the GUI)
+// It reads the files, runs the simulator to the end, and prints:
+//   the timing table, the performance numbers, the registers and the memory.
 #include "config.h"
 #include "parser.h"
 #include "tomasulo.h"
 
-#include <cstdlib>
+#include <cstdio>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
 
-// Read a whole file into a string ("-" means standard input)
-static bool readFile(const std::string& path, std::string& text) {
-    std::ostringstream buffer;
-    if (path == "-") {
-        buffer << std::cin.rdbuf();
-    } else {
-        std::ifstream file(path);
-        if (!file) return false;
-        buffer << file.rdbuf();
+using namespace std;
+
+// read a whole file into a string (returns false if the file can't be opened)
+bool readFile(const string& path, string& text) {
+    ifstream file(path);
+    if (!file) {
+        return false;
     }
+    stringstream buffer;
+    buffer << file.rdbuf();
     text = buffer.str();
     return true;
 }
 
-static void printUsage() {
-    std::cerr << "Usage: femtomas <program.asm | -> [--start N] [--data file.dat]\n"
-                 "                [--config file.cfg] [--max-cycles N]\n";
+// a cycle number as text, or "-" if it never happened
+string cell(long value) {
+    if (value < 0) {
+        return "-";
+    }
+    return to_string(value);
 }
 
-// A cycle number, or "-" if it never happened
-static std::string cell(long value) {
-    if (value < 0) return "-";
-    return std::to_string(value);
-}
-
-// Print the timing table. showFlushed = false: committed instructions,
-// showFlushed = true: the thrown-away (wrong path) instructions.
-static void printTable(const Simulator& sim, bool showFlushed) {
-    std::cout << std::left << std::setw(4) << "#" << std::setw(6) << "PC" << std::setw(24) << "Instruction"
-              << std::right << std::setw(7) << "Issue" << std::setw(11) << "ExecStart" << std::setw(9)
-              << "ExecEnd" << std::setw(7) << "Write" << std::setw(8) << "Commit" << "\n";
-    std::cout << std::string(76, '-') << "\n";
+// print the timing table
+// showFlushed = false: the instructions that finished
+// showFlushed = true:  the instructions that were thrown away
+void printTable(Simulator& sim, bool showFlushed) {
+    printf("%-4s%-6s%-24s%7s%11s%9s%7s%8s\n", "#", "PC", "Instruction", "Issue", "ExecStart", "ExecEnd",
+           "Write", "Commit");
+    printf("----------------------------------------------------------------------------\n");
 
     int number = 0;
-    for (size_t i = 0; i < sim.rows.size(); i++) {
-        const TimingRow& r = sim.rows[i];
-        if (r.flushed != showFlushed) continue;
-        number++;
-        std::cout << std::left << std::setw(4) << number << std::setw(6) << r.pc << std::setw(24)
-                  << sim.program.source[r.index] << std::right << std::setw(7) << cell(r.issue)
-                  << std::setw(11) << cell(r.execStart) << std::setw(9) << cell(r.execEnd)
-                  << std::setw(7) << cell(r.write) << std::setw(8)
-                  << (r.flushed ? "flushed" : cell(r.commit)) << "\n";
+    for (int i = 0; i < (int)sim.rows.size(); i++) {
+        TimingRow row = sim.rows[i];
+        if (row.flushed != showFlushed) {
+            continue;
+        }
+        number = number + 1;
+
+        string text = sim.program.source[row.index];
+        string commit = cell(row.commit);
+        if (row.flushed) {
+            commit = "flushed";
+        }
+
+        printf("%-4d%-6d%-24s%7s%11s%9s%7s%8s\n", number, row.pc, text.c_str(), cell(row.issue).c_str(),
+               cell(row.execStart).c_str(), cell(row.execEnd).c_str(), cell(row.write).c_str(),
+               commit.c_str());
     }
 }
 
-static void printResults(const Simulator& sim) {
-    const Stats& s = sim.stats;
-
-    std::cout << "Instruction timing (committed instructions, in program order):\n";
-    printTable(sim, false);
-    if (s.flushed > 0) {
-        std::cout << "\nSquashed (wrong-path) instructions:\n";
-        printTable(sim, true);
+int main(int argc, char* argv[]) {
+    // ---------------- 1. read the command line ----------------
+    if (argc < 2) {
+        cout << "Usage: femtomas program.asm [--data file.dat] [--start N] [--config file.cfg]\n";
+        return 1;
     }
 
-    std::cout << "\nPerformance\n-----------\n";
-    if (sim.hitCycleLimit)
-        std::cout << "WARNING: stopped at the cycle limit (" << sim.config.maxCycles << ")\n";
-    std::cout << "Total execution time : " << s.cycles << " cycles\n";
-    std::cout << "Instructions committed: " << s.committed << "\n";
+    string programFile = argv[1];
+    string dataFile = "";
+    string configFile = "";
+    int start = 0;
 
-    double ipc = 0.0;
-    if (s.cycles > 0) ipc = (double)s.committed / s.cycles;
-    std::cout << std::fixed << std::setprecision(3);
-    std::cout << "IPC                   : " << ipc << "\n";
-    std::cout << "Conditional branches  : " << s.branches << "\n";
-    std::cout << "Mispredictions        : " << s.mispredicts << "\n";
-    std::cout << std::setprecision(2);
-    if (s.branches > 0)
-        std::cout << "Misprediction rate    : " << 100.0 * s.mispredicts / s.branches << " %\n";
-    else
-        std::cout << "Misprediction rate    : N/A (no branches)\n";
+    for (int i = 2; i < argc; i++) {
+        string option = argv[i];
+        if (i + 1 >= argc) {
+            cout << "missing value after " << option << "\n";
+            return 1;
+        }
+        string value = argv[i + 1];
+        i = i + 1;  // we used the value too
 
-    std::cout << "\nFinal registers: ";
-    for (int r = 0; r < NUM_REGS; r++) std::cout << "R" << r << "=" << asSigned(sim.regs[r]) << " ";
-    std::cout << "\nMemory (initialised or written locations):\n";
-    for (std::set<uint16_t>::const_iterator it = sim.usedAddresses.begin(); it != sim.usedAddresses.end(); ++it)
-        std::cout << "  M[" << *it << "] = " << asSigned(sim.memory[*it]) << "\n";
-}
-
-int main(int argc, char** argv) {
-    std::string programFile, dataFile, configFile;
-    long start = 0;
-    long maxCycles = -1;
-
-    // ---------------- read the command line ----------------
-    for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
-        bool hasValue = (i + 1 < argc);
-
-        if (arg == "-h" || arg == "--help") {
-            printUsage();
-            return 0;
-        } else if (arg == "--start" || arg == "--data" || arg == "--config" || arg == "--max-cycles") {
-            if (!hasValue) {
-                std::cerr << "missing value for " << arg << "\n";
-                return 1;
-            }
-            std::string value = argv[++i];
-            if (arg == "--start") start = std::stol(value, nullptr, 0);
-            if (arg == "--data") dataFile = value;
-            if (arg == "--config") configFile = value;
-            if (arg == "--max-cycles") maxCycles = std::stol(value);
-        } else if (programFile.empty()) {
-            programFile = arg;
+        if (option == "--data") {
+            dataFile = value;
+        } else if (option == "--start") {
+            start = stoi(value);
+        } else if (option == "--config") {
+            configFile = value;
         } else {
-            std::cerr << "unexpected argument: " << arg << "\n";
-            printUsage();
+            cout << "unknown option: " << option << "\n";
             return 1;
         }
     }
-    if (programFile.empty()) {
-        printUsage();
-        return 1;
-    }
-    if (start < 0 || start > 0xFFFF) {
-        std::cerr << "start address out of range\n";
+
+    if (start < 0 || start > 65535) {
+        cout << "start address out of range\n";
         return 1;
     }
 
-    // ---------------- load the program, data and hardware ----------------
-    std::string text, error;
+    // ---------------- 2. read the program ----------------
+    string text;
+    string error;
     if (!readFile(programFile, text)) {
-        std::cerr << "cannot read " << programFile << "\n";
+        cout << "cannot read " << programFile << "\n";
         return 1;
     }
     Program program;
-    if (!parseProgram(text, (int)start, program, error)) {
-        std::cerr << "Assembly error: " << error << "\n";
+    if (!parseProgram(text, start, program, error)) {
+        cout << "Assembly error: " << error << "\n";
         return 1;
     }
 
-    std::vector<DataItem> data;
-    if (!dataFile.empty()) {
-        std::string dataText;
+    // ---------------- 3. read the data (optional) ----------------
+    vector<DataItem> data;
+    if (dataFile != "") {
+        string dataText;
         if (!readFile(dataFile, dataText)) {
-            std::cerr << "cannot read " << dataFile << "\n";
+            cout << "cannot read " << dataFile << "\n";
             return 1;
         }
         if (!parseData(dataText, data, error)) {
-            std::cerr << "Data error: " << error << "\n";
+            cout << "Data error: " << error << "\n";
             return 1;
         }
     }
 
+    // ---------------- 4. the hardware (optional config file) ----------------
     HwConfig config;
-    if (!configFile.empty() && !loadConfigFile(configFile, config, error)) {
-        std::cerr << "Config error: " << error << "\n";
-        return 1;
+    if (configFile != "") {
+        if (!loadConfigFile(configFile, config, error)) {
+            cout << "Config error: " << error << "\n";
+            return 1;
+        }
     }
-    if (maxCycles > 0) config.maxCycles = maxCycles;
 
-    // ---------------- simulate ----------------
-    std::cout << "femTomas - Tomasulo simulator (" << program.code.size() << " instructions, start address "
-              << program.start << ")\n\n";
+    // ---------------- 5. run the simulator ----------------
+    printf("femTomas - Tomasulo simulator (%d instructions, start address %d)\n\n",
+           (int)program.code.size(), program.start);
 
     Simulator sim(program, config, data);
     sim.run();
 
-    printResults(sim);
+    // ---------------- 6. print the results ----------------
+    printf("Instruction timing (committed instructions, in program order):\n");
+    printTable(sim, false);
+
+    if (sim.stats.flushed > 0) {
+        printf("\nSquashed (wrong-path) instructions:\n");
+        printTable(sim, true);
+    }
+
+    long cycles = sim.stats.cycles;
+    long done = sim.stats.committed;
+
+    printf("\nPerformance\n-----------\n");
+    if (sim.hitCycleLimit) {
+        printf("WARNING: stopped at the cycle limit (%ld)\n", sim.config.maxCycles);
+    }
+    printf("Total execution time : %ld cycles\n", cycles);
+    printf("Instructions committed: %ld\n", done);
+
+    double ipc = 0;
+    if (cycles > 0) {
+        ipc = (double)done / cycles;
+    }
+    printf("IPC                   : %.3f\n", ipc);
+    printf("Conditional branches  : %ld\n", sim.stats.branches);
+    printf("Mispredictions        : %ld\n", sim.stats.mispredicts);
+
+    if (sim.stats.branches > 0) {
+        double rate = 100.0 * sim.stats.mispredicts / sim.stats.branches;
+        printf("Misprediction rate    : %.2f %%\n", rate);
+    } else {
+        printf("Misprediction rate    : N/A (no branches)\n");
+    }
+
+    printf("\nFinal registers: ");
+    for (int r = 0; r < NUM_REGS; r++) {
+        printf("R%d=%d ", r, asSigned(sim.regs[r]));
+    }
+
+    printf("\nMemory (initialised or written locations):\n");
+    for (uint16_t address : sim.usedAddresses) {
+        printf("  M[%d] = %d\n", address, asSigned(sim.memory[address]));
+    }
     return 0;
 }

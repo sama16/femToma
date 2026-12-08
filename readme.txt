@@ -25,8 +25,6 @@ Build and run
     --start N        starting address of the program (default 0)
     --data FILE      initial memory: one "address value" per line
     --config FILE    hardware organization (bonus #3), e.g. ..\Test\sample.cfg
-    --max-cycles N   safety limit (default 100000)
-  Use "-" as the program name to type/paste the program on standard input.
 
   GUI (desktop app): type a program and its data (or click Test 1/2/3),
   press "Load", then "Step" one cycle at a time or "Run". The buttons
