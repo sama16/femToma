@@ -130,6 +130,7 @@ private:
     bool loadCanStart(const ReservationStation& rs) const;
     void readOperand(int reg, uint16_t& V, int& Q, long& readyFrom) const;
     void retireHead();
+    void finishStore();
     void flushEverything();
     bool insideProgram(int address) const;
 };

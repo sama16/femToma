@@ -12,7 +12,6 @@ struct HwConfig {
     UnitConfig units[NUM_UNITS];
     int robSize = 8;           // reorder buffer entries
     int storeMemCycles = 2;    // a STORE writes memory during COMMIT, taking 2 cycles
-    int cdbCount = 1;          // results that can be written per cycle (one CDB)
     long maxCycles = 100000;   // safety stop for infinite loops
 
     // Default values from the project description

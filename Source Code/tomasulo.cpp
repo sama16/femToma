@@ -107,16 +107,20 @@ void Simulator::retireHead() {
     stats.committed++;
 }
 
+// The STORE at the ROB head finishes writing memory and leaves the ROB
+void Simulator::finishStore() {
+    ROBEntry& head = rob[robHead];
+    memory[head.address] = head.value;
+    usedAddresses.insert(head.address);
+    rows[head.row].commit = cycle;
+    storeCommitting = false;
+    retireHead();
+}
+
 void Simulator::commitStage() {
-    // A STORE writes memory during commit. While it does, nothing else commits.
+    // A STORE writes memory during commit (2 cycles). Meanwhile nothing else commits.
     if (storeCommitting) {
-        if (cycle < storeCommitEnd) return;  // still writing
-        ROBEntry& head = rob[robHead];
-        memory[head.address] = head.value;
-        usedAddresses.insert(head.address);
-        rows[head.row].commit = cycle;
-        storeCommitting = false;
-        retireHead();
+        if (cycle >= storeCommitEnd) finishStore();
         return;
     }
 
@@ -130,7 +134,7 @@ void Simulator::commitStage() {
         // Start writing memory; it finishes storeMemCycles - 1 cycles from now
         storeCommitting = true;
         storeCommitEnd = cycle + config.storeMemCycles - 1;
-        if (storeCommitEnd <= cycle) commitStage();  // a 1-cycle write finishes right now
+        if (cycle >= storeCommitEnd) finishStore();  // a 1-cycle write finishes right now
         return;
     }
 
@@ -228,9 +232,10 @@ void Simulator::writeResult(ReservationStation& rs) {
 }
 
 void Simulator::writeStage() {
-    // STORE, BEQ and RET produce no register value, so they do not need the
-    // CDB and can all write in the same cycle. The others need the CDB.
-    std::vector<int> needCDB;  // stations waiting for the CDB
+    // STORE, BEQ and RET produce no register value, so they don't need the CDB
+    // and can all write in the same cycle. The others share the ONE CDB:
+    // only the oldest of them writes this cycle, the rest try again next cycle.
+    ReservationStation* oldest = nullptr;
 
     for (size_t i = 0; i < stations.size(); i++) {
         ReservationStation& rs = stations[i];
@@ -242,23 +247,12 @@ void Simulator::writeStage() {
             if (rs.Qj == -1 && rs.jReadyFrom <= cycle) writeResult(rs);
         } else if (rs.op == OP_BEQ || rs.op == OP_RET) {
             writeResult(rs);
-        } else {
-            needCDB.push_back((int)i);
+        } else if (oldest == nullptr || rs.row < oldest->row) {
+            oldest = &rs;  // the oldest instruction so far that wants the CDB
         }
     }
 
-    // Only cdbCount results per cycle (1 by default): the OLDEST goes first.
-    for (int written = 0; written < config.cdbCount; written++) {
-        int oldest = -1;
-        for (size_t k = 0; k < needCDB.size(); k++) {
-            int s = needCDB[k];
-            if (s == -1) continue;  // already written
-            if (oldest == -1 || stations[s].row < stations[needCDB[oldest]].row) oldest = (int)k;
-        }
-        if (oldest == -1) break;
-        writeResult(stations[needCDB[oldest]]);
-        needCDB[oldest] = -1;
-    }
+    if (oldest != nullptr) writeResult(*oldest);
 }
 
 // =====================================================================
