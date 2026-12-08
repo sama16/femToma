@@ -1,9 +1,6 @@
 // tomasulo.cpp - the Tomasulo simulator
 #include "tomasulo.h"
 
-#include <iomanip>
-#include <string>
-
 // =====================================================================
 //  Setup
 // =====================================================================
@@ -12,20 +9,20 @@ Simulator::Simulator(const Program& prog, const HwConfig& cfg, const std::vector
     program = prog;
     config = cfg;
 
-    // Memory starts at 0, then the data file values are loaded
+    // memory: all zeros, then the values from the data file
     memory.assign(65536, 0);
     for (size_t i = 0; i < data.size(); i++) {
         memory[data[i].address] = data[i].value;
         usedAddresses.insert(data[i].address);
     }
 
-    // All registers 0, and nobody is going to write them yet
+    // registers: all 0, and no instruction is going to write them yet
     for (int r = 0; r < NUM_REGS; r++) {
         regs[r] = 0;
         regStatus[r] = -1;
     }
 
-    // Create the reservation stations, unit by unit (Load1, Load2, Store1, ...)
+    // reservation stations: Load1, Load2, Store1, Beq1, Beq2, ...
     for (int u = 0; u < NUM_UNITS; u++) {
         for (int n = 1; n <= config.units[u].stations; n++) {
             ReservationStation rs;
@@ -39,27 +36,8 @@ Simulator::Simulator(const Program& prog, const HwConfig& cfg, const std::vector
     pc = program.start;
 }
 
-bool Simulator::insideProgram(int address) const {
+bool Simulator::insideProgram(int address) {
     return address >= program.start && address < program.start + (int)program.code.size();
-}
-
-// Operand J and K of each instruction:
-//   LOAD  rA, off(rB)  : K = rB (base address)
-//   STORE rA, off(rB)  : J = rA (data to store), K = rB (base address)
-//   BEQ   rA, rB       : J = rA, K = rB
-//   RET                : J = R1
-//   ADD/SUB/NOR/MUL rA, rB, rC : J = rB, K = rC
-//
-// A STORE does NOT need its data (J) to start: executing a store only
-// computes the address. The data must arrive before its WRITE stage.
-bool needsJ(Op op) {
-    return op == OP_BEQ || op == OP_RET || op == OP_ADD || op == OP_SUB || op == OP_NOR ||
-           op == OP_MUL;
-}
-
-bool needsK(Op op) {
-    return op == OP_LOAD || op == OP_STORE || op == OP_BEQ || op == OP_ADD || op == OP_SUB ||
-           op == OP_NOR || op == OP_MUL;
 }
 
 // =====================================================================
@@ -68,24 +46,21 @@ bool needsK(Op op) {
 
 bool Simulator::step() {
     if (done) return true;
-
     cycle++;
-    noIssueThisCycle = false;
 
-    commitStage();
-    writeStage();
-    executeStage();
-    issueStage();
+    issueStage();    // 1. uses the state left by the previous cycle
+    commitStage();   // 2. the oldest instruction finishes (frees space for next cycle)
+    executeStage();  // 3. start / finish execution
+    writeStage();    // 4. results are broadcast (usable from next cycle)
 
-    // Finished when there is nothing left to issue and the ROB is empty
-    if (robCount == 0 && !storeCommitting && !waitingForRet && !insideProgram(pc)) {
+    // finished: nothing left to issue and the ROB is empty
+    if (robCount == 0 && !waitingForRet && !insideProgram(pc)) {
         done = true;
-        stats.cycles = cycle;
-    } else if (cycle >= config.maxCycles) {
+    } else if (cycle >= config.maxCycles) {  // safety stop for infinite loops
         done = true;
         hitCycleLimit = true;
-        stats.cycles = cycle;
     }
+    if (done) stats.cycles = cycle;
     return done;
 }
 
@@ -95,194 +70,122 @@ void Simulator::run() {
 }
 
 // =====================================================================
-//  COMMIT: the oldest instruction (ROB head) leaves the ROB, in order
+//  1. ISSUE: put the next instruction in a reservation station + ROB entry
 // =====================================================================
 
-// Remove the head entry from the ROB
-void Simulator::retireHead() {
-    rob[robHead].busy = false;
-    rob[robHead].freeFrom = cycle + 1;
-    robHead = (robHead + 1) % config.robSize;
-    robCount--;
-    stats.committed++;
+// Read a source register: either its value (Q = -1), or the ROB entry to wait for
+void Simulator::readOperand(int reg, uint16_t& V, int& Q) {
+    V = 0;
+    Q = -1;
+    if (reg == 0) return;                // R0 is always 0
+    int robIndex = regStatus[reg];
+    if (robIndex == -1)
+        V = regs[reg];                   // the register file is up to date
+    else if (rob[robIndex].ready)
+        V = rob[robIndex].value;         // already computed, waiting in the ROB
+    else
+        Q = robIndex;                    // not computed yet: wait for it
 }
 
-// The STORE at the ROB head finishes writing memory and leaves the ROB
-void Simulator::finishStore() {
-    ROBEntry& head = rob[robHead];
-    memory[head.address] = head.value;
-    usedAddresses.insert(head.address);
-    rows[head.row].commit = cycle;
-    storeCommitting = false;
-    retireHead();
-}
+void Simulator::issueStage() {
+    if (waitingForRet || !insideProgram(pc)) return;
 
-void Simulator::commitStage() {
-    // A STORE writes memory during commit (2 cycles). Meanwhile nothing else commits.
-    if (storeCommitting) {
-        if (cycle >= storeCommitEnd) finishStore();
-        return;
-    }
+    // need a free ROB entry...
+    if (robCount == config.robSize) return;
 
-    if (robCount == 0) return;
-    ROBEntry& head = rob[robHead];
-
-    // Commit only after the result was written, and at least one cycle later
-    if (!head.ready || head.writeCycle >= cycle) return;
-
-    if (head.op == OP_STORE) {
-        // Start writing memory; it finishes storeMemCycles - 1 cycles from now
-        storeCommitting = true;
-        storeCommitEnd = cycle + config.storeMemCycles - 1;
-        if (cycle >= storeCommitEnd) finishStore();  // a 1-cycle write finishes right now
-        return;
-    }
-
-    if (head.op == OP_BEQ) {
-        stats.branches++;
-        rows[head.row].commit = cycle;
-        bool mispredicted = head.taken;  // we predicted NOT taken
-        uint16_t target = head.target;
-        retireHead();
-        if (mispredicted) {
-            // Everything issued after the branch was on the wrong path
-            stats.mispredicts++;
-            flushEverything();
-            pc = target;
-            noIssueThisCycle = true;  // the correct path issues from the next cycle
-        }
-        return;
-    }
-
-    // Any other instruction: copy its result into the register file
-    if (head.dest > 0) {  // writes to R0 are ignored
-        regs[head.dest] = head.value;
-        // If no newer instruction renamed this register, it is now up to date
-        if (regStatus[head.dest] == robHead) regStatus[head.dest] = -1;
-    }
-    rows[head.row].commit = cycle;
-    retireHead();
-}
-
-// Branch misprediction: the branch has just left the ROB, so everything still
-// in the ROB and in the reservation stations is on the wrong path.
-void Simulator::flushEverything() {
-    for (size_t i = 0; i < rob.size(); i++) {
-        if (!rob[i].busy) continue;
-        rows[rob[i].row].flushed = true;
-        stats.flushed++;
-        rob[i].busy = false;
-        rob[i].freeFrom = cycle + 1;
-    }
+    // ...and a free station of the right unit
+    int index = pc - program.start;
+    const Instruction& ins = program.code[index];
+    ReservationStation* rs = nullptr;
     for (size_t i = 0; i < stations.size(); i++) {
-        if (!stations[i].busy) continue;
-        stations[i].busy = false;
-        stations[i].freeFrom = cycle + 1;
-    }
-    robTail = robHead;
-    robCount = 0;
-    for (int r = 0; r < NUM_REGS; r++) regStatus[r] = -1;
-    waitingForRet = false;
-}
-
-// =====================================================================
-//  WRITE: a finished instruction puts its result in the ROB
-//         (and broadcasts it on the CDB to the waiting stations)
-// =====================================================================
-
-void Simulator::writeResult(ReservationStation& rs) {
-    ROBEntry& entry = rob[rs.robIndex];
-    rows[rs.row].write = cycle;
-
-    if (rs.op == OP_STORE) {
-        entry.address = rs.result;
-        entry.value = rs.Vj;  // the data to store
-    } else if (rs.op == OP_BEQ) {
-        entry.taken = rs.taken;
-        entry.target = rs.target;
-    } else if (rs.op == OP_RET) {
-        // Now we know where RET goes: issue continues there next cycle
-        pc = rs.result;
-        waitingForRet = false;
-        noIssueThisCycle = true;
-    } else {
-        // LOAD, CALL, ADD, SUB, NOR, MUL: broadcast the value on the CDB.
-        // Every station waiting for this ROB entry takes the value.
-        entry.value = rs.result;
-        for (size_t i = 0; i < stations.size(); i++) {
-            ReservationStation& other = stations[i];
-            if (!other.busy) continue;
-            if (other.Qj == rs.robIndex) {
-                other.Vj = rs.result;
-                other.Qj = -1;
-                other.jReadyFrom = cycle + 1;
-            }
-            if (other.Qk == rs.robIndex) {
-                other.Vk = rs.result;
-                other.Qk = -1;
-                other.kReadyFrom = cycle + 1;
-            }
+        if (stations[i].unit == unitOf(ins.op) && !stations[i].busy) {
+            rs = &stations[i];
+            break;
         }
     }
+    if (rs == nullptr) return;  // all busy: wait (structural hazard)
 
-    entry.ready = true;
-    entry.writeCycle = cycle;
-    rs.busy = false;          // the station is free again ...
-    rs.freeFrom = cycle + 1;  // ... from the next cycle
-}
+    // a new row in the timing table
+    TimingRow row;
+    row.index = index;
+    row.pc = pc;
+    row.issue = cycle;
+    rows.push_back(row);
 
-void Simulator::writeStage() {
-    // STORE, BEQ and RET produce no register value, so they don't need the CDB
-    // and can all write in the same cycle. The others share the ONE CDB:
-    // only the oldest of them writes this cycle, the rest try again next cycle.
-    ReservationStation* oldest = nullptr;
+    // fill the ROB entry
+    int robIndex = robTail;
+    rob[robIndex] = ROBEntry();
+    rob[robIndex].busy = true;
+    rob[robIndex].op = ins.op;
+    rob[robIndex].row = (int)rows.size() - 1;
+    rob[robIndex].dest = destRegister(ins);
+    robTail = (robTail + 1) % config.robSize;
+    robCount++;
 
-    for (size_t i = 0; i < stations.size(); i++) {
-        ReservationStation& rs = stations[i];
-        if (!rs.busy || !rs.finished) continue;
-        if (rs.execEnd >= cycle) continue;  // write at least one cycle after execution ends
+    // fill the reservation station (keep its name)
+    Unit unit = rs->unit;
+    int number = rs->number;
+    *rs = ReservationStation();
+    rs->unit = unit;
+    rs->number = number;
+    rs->busy = true;
+    rs->op = ins.op;
+    rs->row = (int)rows.size() - 1;
+    rs->robIndex = robIndex;
+    rs->imm = ins.imm;
 
-        if (rs.op == OP_STORE) {
-            // A store also needs its data before it can write
-            if (rs.Qj == -1 && rs.jReadyFrom <= cycle) writeResult(rs);
-        } else if (rs.op == OP_BEQ || rs.op == OP_RET) {
-            writeResult(rs);
-        } else if (oldest == nullptr || rs.row < oldest->row) {
-            oldest = &rs;  // the oldest instruction so far that wants the CDB
-        }
+    // read the source registers:
+    //   LOAD: K = base      STORE: J = data, K = base      BEQ: J, K = the two registers
+    //   RET:  J = R1        ADD/SUB/NOR/MUL: J = rB, K = rC      CALL: nothing
+    if (ins.op == OP_LOAD) {
+        readOperand(ins.rB, rs->Vk, rs->Qk);
+    } else if (ins.op == OP_STORE || ins.op == OP_BEQ) {
+        readOperand(ins.rA, rs->Vj, rs->Qj);
+        readOperand(ins.rB, rs->Vk, rs->Qk);
+    } else if (ins.op == OP_RET) {
+        readOperand(1, rs->Vj, rs->Qj);
+    } else if (ins.op != OP_CALL) {
+        readOperand(ins.rB, rs->Vj, rs->Qj);
+        readOperand(ins.rC, rs->Vk, rs->Qk);
     }
 
-    if (oldest != nullptr) writeResult(*oldest);
+    // register renaming: from now on this register's newest value comes from
+    // this ROB entry (done after reading the sources, for ADD R1, R1, R1)
+    int dest = rob[robIndex].dest;
+    if (dest > 0) regStatus[dest] = robIndex;
+
+    // next instruction to issue
+    if (ins.op == OP_CALL)
+        pc = pc + 1 + ins.imm;   // jump to the function (target is a constant)
+    else if (ins.op == OP_RET)
+        waitingForRet = true;    // target is in R1: wait until RET finds it
+    else
+        pc = pc + 1;             // also for BEQ: we guess "not taken"
 }
 
 // =====================================================================
-//  EXECUTE: start instructions whose operands are ready
+//  2. EXECUTE: run instructions whose operands are ready
 // =====================================================================
 
-// A LOAD may start only when every OLDER store in the ROB already knows its
-// address, and none of them writes the address this load reads.
-// (Otherwise the load could read an old value from memory.)
-bool Simulator::loadCanStart(const ReservationStation& rs) const {
+// A LOAD may start only if every OLDER store already knows its address and
+// none of them writes to the address this load reads.
+bool Simulator::loadCanStart(const ReservationStation& rs) {
     uint16_t loadAddress = to16(rs.Vk + rs.imm);
     for (int i = robHead; i != rs.robIndex; i = (i + 1) % config.robSize) {
-        const ROBEntry& older = rob[i];
-        if (!older.busy || older.op != OP_STORE) continue;
-        if (!older.addressKnown) return false;
-        if (older.address == loadAddress) return false;
+        if (rob[i].busy && rob[i].op == OP_STORE) {
+            if (!rob[i].addressKnown || rob[i].address == loadAddress) return false;
+        }
     }
     return true;
 }
 
-// Called in the last cycle of execution: do the actual operation
+// The actual operation, done in the last execution cycle
 void Simulator::computeResult(ReservationStation& rs) {
     int instructionPC = rows[rs.row].pc;
-
     switch (rs.op) {
-        case OP_LOAD:
-            rs.result = memory[to16(rs.Vk + rs.imm)];
-            break;
+        case OP_LOAD:  rs.result = memory[to16(rs.Vk + rs.imm)]; break;
         case OP_STORE:
-            rs.result = to16(rs.Vk + rs.imm);  // the address
+            rs.result = to16(rs.Vk + rs.imm);           // the address
             rob[rs.robIndex].address = rs.result;
             rob[rs.robIndex].addressKnown = true;
             break;
@@ -290,24 +193,12 @@ void Simulator::computeResult(ReservationStation& rs) {
             rs.taken = (rs.Vj == rs.Vk);
             rs.target = to16(instructionPC + 1 + rs.imm);
             break;
-        case OP_CALL:
-            rs.result = to16(instructionPC + 1);  // return address, goes to R1
-            break;
-        case OP_RET:
-            rs.result = rs.Vj;  // jump to the address in R1
-            break;
-        case OP_ADD:
-            rs.result = to16(rs.Vj + rs.Vk);
-            break;
-        case OP_SUB:
-            rs.result = to16(rs.Vj - rs.Vk);
-            break;
-        case OP_NOR:
-            rs.result = to16(~(rs.Vj | rs.Vk));
-            break;
-        case OP_MUL:
-            rs.result = to16((int)(((uint32_t)rs.Vj * rs.Vk) & 0xFFFF));  // keep the low 16 bits
-            break;
+        case OP_CALL:  rs.result = to16(instructionPC + 1); break;  // return address
+        case OP_RET:   rs.result = rs.Vj; break;                    // jump to R1
+        case OP_ADD:   rs.result = to16(rs.Vj + rs.Vk); break;
+        case OP_SUB:   rs.result = to16(rs.Vj - rs.Vk); break;
+        case OP_NOR:   rs.result = to16(~(rs.Vj | rs.Vk)); break;
+        case OP_MUL:   rs.result = to16((int)((uint32_t)rs.Vj * rs.Vk)); break;
     }
 }
 
@@ -315,19 +206,18 @@ void Simulator::executeStage() {
     for (size_t i = 0; i < stations.size(); i++) {
         ReservationStation& rs = stations[i];
         if (!rs.busy) continue;
-        TimingRow& row = rows[rs.row];
 
         if (!rs.started) {
-            // Can it start this cycle?
-            if (cycle <= row.issue) continue;  // not in the same cycle it was issued
-            if (needsJ(rs.op) && (rs.Qj != -1 || rs.jReadyFrom > cycle)) continue;
-            if (needsK(rs.op) && (rs.Qk != -1 || rs.kReadyFrom > cycle)) continue;
+            if (rows[rs.row].issue == cycle) continue;          // issued this cycle: wait
+            if (rs.Qk != -1) continue;                          // operand K not ready
+            if (rs.Qj != -1 && rs.op != OP_STORE) continue;     // operand J not ready
+            //   (a STORE only needs its base to start; its data can come later)
             if (rs.op == OP_LOAD && !loadCanStart(rs)) continue;
 
             rs.started = true;
             rs.execEnd = cycle + config.units[rs.unit].execCycles - 1;
-            row.execStart = cycle;
-            row.execEnd = rs.execEnd;
+            rows[rs.row].execStart = cycle;
+            rows[rs.row].execEnd = rs.execEnd;
         }
 
         if (!rs.finished && rs.execEnd == cycle) {
@@ -338,164 +228,111 @@ void Simulator::executeStage() {
 }
 
 // =====================================================================
-//  ISSUE: send the next instruction to a reservation station + ROB entry
+//  3. WRITE: put the result in the ROB and send it to waiting stations
 // =====================================================================
 
-// Get the value of a source register, or the ROB entry we must wait for
-void Simulator::readOperand(int reg, uint16_t& V, int& Q, long& readyFrom) const {
-    readyFrom = cycle + 1;
-    Q = -1;
-    if (reg == 0) {           // R0 is always 0
-        V = 0;
-        return;
+void Simulator::writeResult(ReservationStation& rs) {
+    ROBEntry& entry = rob[rs.robIndex];
+
+    if (rs.op == OP_STORE) {
+        entry.address = rs.result;
+        entry.value = rs.Vj;            // the data to store
+    } else if (rs.op == OP_BEQ) {
+        entry.taken = rs.taken;
+        entry.target = rs.target;
+    } else if (rs.op == OP_RET) {
+        pc = rs.result;                 // now we know where to return
+        waitingForRet = false;
+    } else {
+        // LOAD, CALL, ADD, SUB, NOR, MUL: broadcast the value on the CDB.
+        // Every station waiting for this ROB entry takes it.
+        entry.value = rs.result;
+        for (size_t i = 0; i < stations.size(); i++) {
+            ReservationStation& other = stations[i];
+            if (!other.busy) continue;
+            if (other.Qj == rs.robIndex) { other.Vj = rs.result; other.Qj = -1; }
+            if (other.Qk == rs.robIndex) { other.Vk = rs.result; other.Qk = -1; }
+        }
     }
-    int robIndex = regStatus[reg];
-    if (robIndex == -1) {     // register file is up to date
-        V = regs[reg];
-        return;
-    }
-    if (rob[robIndex].ready) {  // value already computed, waiting in the ROB
-        V = rob[robIndex].value;
-        return;
-    }
-    Q = robIndex;             // not computed yet: wait for it on the CDB
+
+    entry.ready = true;
+    entry.writeCycle = cycle;
+    rows[rs.row].write = cycle;
+    rs.busy = false;  // the station is free again
 }
 
-void Simulator::issueStage() {
-    if (noIssueThisCycle || waitingForRet || !insideProgram(pc)) return;
+void Simulator::writeStage() {
+    // STORE, BEQ and RET don't need the CDB (no register value), so they write at once.
+    // The others share ONE CDB: only the oldest of them writes this cycle.
+    ReservationStation* oldest = nullptr;
 
-    // Need a free ROB entry ...
-    if (robCount >= config.robSize) return;
-    if (rob[robTail].busy || rob[robTail].freeFrom > cycle) return;
-
-    // ... and a free reservation station of the right unit
-    int index = pc - program.start;
-    const Instruction& ins = program.code[index];
-    int station = -1;
     for (size_t i = 0; i < stations.size(); i++) {
-        if (stations[i].unit == unitOf(ins.op) && !stations[i].busy && stations[i].freeFrom <= cycle) {
-            station = (int)i;
-            break;
+        ReservationStation& rs = stations[i];
+        if (!rs.busy || !rs.finished || rs.execEnd == cycle) continue;  // write a cycle after executing
+
+        if (rs.op == OP_STORE) {
+            if (rs.Qj == -1) writeResult(rs);   // a store needs its data first
+        } else if (rs.op == OP_BEQ || rs.op == OP_RET) {
+            writeResult(rs);
+        } else if (oldest == nullptr || rs.row < oldest->row) {
+            oldest = &rs;
         }
     }
-    if (station == -1) return;  // structural hazard: wait
 
-    // New row in the timing table
-    TimingRow row;
-    row.index = index;
-    row.pc = pc;
-    row.issue = cycle;
-    rows.push_back(row);
-    int rowNumber = (int)rows.size() - 1;
-
-    // Fill the ROB entry
-    int robIndex = robTail;
-    ROBEntry& entry = rob[robIndex];
-    entry = ROBEntry();
-    entry.busy = true;
-    entry.row = rowNumber;
-    entry.op = ins.op;
-    entry.dest = destRegister(ins);
-    robTail = (robTail + 1) % config.robSize;
-    robCount++;
-
-    // Fill the reservation station
-    ReservationStation& rs = stations[station];
-    Unit unit = rs.unit;
-    int number = rs.number;
-    rs = ReservationStation();
-    rs.unit = unit;
-    rs.number = number;
-    rs.busy = true;
-    rs.row = rowNumber;
-    rs.robIndex = robIndex;
-    rs.op = ins.op;
-    rs.imm = ins.imm;
-
-    if (ins.op == OP_LOAD) {
-        readOperand(ins.rB, rs.Vk, rs.Qk, rs.kReadyFrom);
-    } else if (ins.op == OP_STORE || ins.op == OP_BEQ) {
-        readOperand(ins.rA, rs.Vj, rs.Qj, rs.jReadyFrom);
-        readOperand(ins.rB, rs.Vk, rs.Qk, rs.kReadyFrom);
-    } else if (ins.op == OP_RET) {
-        readOperand(1, rs.Vj, rs.Qj, rs.jReadyFrom);
-    } else if (ins.op != OP_CALL) {  // ADD SUB NOR MUL
-        readOperand(ins.rB, rs.Vj, rs.Qj, rs.jReadyFrom);
-        readOperand(ins.rC, rs.Vk, rs.Qk, rs.kReadyFrom);
-    }
-
-    // Register renaming: from now on, the destination register's value comes
-    // from this ROB entry. Done AFTER reading the sources (ADD R1, R1, R1).
-    if (entry.dest > 0) regStatus[entry.dest] = robIndex;
-
-    // Which instruction issues next?
-    if (ins.op == OP_BEQ)
-        pc = pc + 1;                // predict NOT taken
-    else if (ins.op == OP_CALL)
-        pc = pc + 1 + ins.imm;      // target is a constant, known now
-    else if (ins.op == OP_RET)
-        waitingForRet = true;       // target is in R1: wait until RET writes
-    else
-        pc = pc + 1;
+    if (oldest != nullptr) writeResult(*oldest);
 }
 
 // =====================================================================
-//  Text dump of the whole processor (used by --trace / --step)
+//  4. COMMIT: the oldest instruction (ROB head) finishes, in program order
 // =====================================================================
 
-static std::string robName(int index) {
-    if (index < 0) return "-";
-    return "ROB" + std::to_string(index);
+void Simulator::commitStage() {
+    if (robCount == 0) return;
+    ROBEntry& head = rob[robHead];
+    if (!head.ready || head.writeCycle == cycle) return;  // commit a cycle after writing
+
+    if (head.op == OP_STORE) {
+        // writing memory takes storeMemCycles (2) cycles; the store stays at the head meanwhile
+        if (head.memoryDoneCycle == -1) head.memoryDoneCycle = cycle + config.storeMemCycles - 1;
+        if (cycle < head.memoryDoneCycle) return;
+        memory[head.address] = head.value;
+        usedAddresses.insert(head.address);
+    } else if (head.dest > 0) {
+        // copy the result into the register file (R0 is never written)
+        regs[head.dest] = head.value;
+        if (regStatus[head.dest] == robHead) regStatus[head.dest] = -1;  // no newer writer
+    }
+
+    bool wrongGuess = (head.op == OP_BEQ && head.taken);  // we guessed "not taken"
+    uint16_t target = head.target;
+    if (head.op == OP_BEQ) stats.branches++;
+
+    // remove the head from the ROB
+    rows[head.row].commit = cycle;
+    head.busy = false;
+    robHead = (robHead + 1) % config.robSize;
+    robCount--;
+    stats.committed++;
+
+    if (wrongGuess) {
+        stats.mispredicts++;
+        flushEverything();  // everything after the branch was the wrong path
+        pc = target;        // continue at the real target next cycle
+    }
 }
 
-void Simulator::printState(std::ostream& out) const {
-    out << "==================== Cycle " << cycle << " ====================\n";
-
-    out << "Reservation stations:\n";
-    out << "  " << std::left << std::setw(10) << "Name" << std::setw(6) << "Busy" << std::setw(7) << "Op"
-        << std::setw(8) << "Vj" << std::setw(8) << "Vk" << std::setw(7) << "Qj" << std::setw(7) << "Qk"
-        << std::setw(6) << "A" << std::setw(7) << "Dest" << "State\n";
-    for (size_t i = 0; i < stations.size(); i++) {
-        const ReservationStation& rs = stations[i];
-        out << "  " << std::left << std::setw(10) << unitName(rs.unit) + std::to_string(rs.number);
-        if (!rs.busy) {
-            out << "no\n";
-            continue;
+// Throw away every instruction still in the ROB and the stations
+void Simulator::flushEverything() {
+    for (size_t i = 0; i < rob.size(); i++) {
+        if (rob[i].busy) {
+            rows[rob[i].row].flushed = true;
+            stats.flushed++;
+            rob[i].busy = false;
         }
-        std::string state = "waiting";
-        if (rs.started) state = rs.finished ? "done" : "executing";
-        out << std::setw(6) << "yes" << std::setw(7) << opName(rs.op)
-            << std::setw(8) << (rs.Qj < 0 ? std::to_string(rs.Vj) : "")
-            << std::setw(8) << (rs.Qk < 0 ? std::to_string(rs.Vk) : "")
-            << std::setw(7) << robName(rs.Qj) << std::setw(7) << robName(rs.Qk)
-            << std::setw(6) << rs.imm << std::setw(7) << robName(rs.robIndex) << state << "\n";
     }
-
-    out << "Reorder buffer (head=" << robHead << ", tail=" << robTail << ", count=" << robCount << "):\n";
-    for (int i = 0; i < config.robSize; i++) {
-        const ROBEntry& e = rob[i];
-        out << "  ROB" << i << ((i == robHead && robCount) ? " <head " : "       ");
-        if (!e.busy) {
-            out << "empty\n";
-            continue;
-        }
-        std::string dest = (e.dest < 0) ? "-" : "R" + std::to_string(e.dest);
-        out << std::left << std::setw(22) << program.source[rows[e.row].index] << " dest=" << std::setw(3)
-            << dest << " ready=" << (e.ready ? "yes" : "no ");
-        if (e.ready) out << " value=" << e.value;
-        if (e.op == OP_STORE && e.addressKnown) out << " addr=" << e.address;
-        if (e.op == OP_BEQ && e.ready) out << (e.taken ? " TAKEN" : " not-taken");
-        out << "\n";
-    }
-
-    out << "Register status: ";
-    for (int r = 1; r < NUM_REGS; r++) out << "R" << r << "=" << robName(regStatus[r]) << " ";
-    out << "\nRegisters:       ";
-    for (int r = 0; r < NUM_REGS; r++) out << "R" << r << "=" << asSigned(regs[r]) << " ";
-    out << "\nNext PC to issue: ";
-    if (waitingForRet)
-        out << "(waiting for RET target)";
-    else
-        out << pc;
-    out << "\n\n";
+    for (size_t i = 0; i < stations.size(); i++) stations[i].busy = false;
+    for (int r = 0; r < NUM_REGS; r++) regStatus[r] = -1;
+    robTail = robHead;
+    robCount = 0;
+    waitingForRet = false;
 }

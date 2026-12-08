@@ -1,14 +1,13 @@
 // main.cpp - femTomas console version
 //
 // Usage:
-//   femtomas program.asm [--data file.dat] [--start N] [--trace] [--step]
-//                        [--config file.cfg] [--max-cycles N]
+//   femtomas program.asm [--data file.dat] [--start N] [--config file.cfg] [--max-cycles N]
 //
 //   program.asm   the assembly program ("-" = type it in / paste it)
 //   --data F      initial memory values, one "address value" per line
 //   --start N     starting address of the program (default 0)
-//   --trace       print the stations, ROB and registers after every cycle
-//   --step        like --trace, but wait for Enter after every cycle
+//   --config F    hardware organization (bonus #3)
+//   (to watch the processor cycle by cycle, use the GUI)
 #include "config.h"
 #include "parser.h"
 #include "tomasulo.h"
@@ -36,7 +35,7 @@ static bool readFile(const std::string& path, std::string& text) {
 
 static void printUsage() {
     std::cerr << "Usage: femtomas <program.asm | -> [--start N] [--data file.dat]\n"
-                 "                [--config file.cfg] [--trace] [--step] [--max-cycles N]\n";
+                 "                [--config file.cfg] [--max-cycles N]\n";
 }
 
 // A cycle number, or "-" if it never happened
@@ -105,20 +104,13 @@ int main(int argc, char** argv) {
     std::string programFile, dataFile, configFile;
     long start = 0;
     long maxCycles = -1;
-    bool trace = false;
-    bool stepMode = false;
 
     // ---------------- read the command line ----------------
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         bool hasValue = (i + 1 < argc);
 
-        if (arg == "--trace") {
-            trace = true;
-        } else if (arg == "--step") {
-            trace = true;
-            stepMode = true;
-        } else if (arg == "-h" || arg == "--help") {
+        if (arg == "-h" || arg == "--help") {
             printUsage();
             return 0;
         } else if (arg == "--start" || arg == "--data" || arg == "--config" || arg == "--max-cycles") {
@@ -185,15 +177,7 @@ int main(int argc, char** argv) {
               << program.start << ")\n\n";
 
     Simulator sim(program, config, data);
-    while (!sim.step()) {
-        if (trace) sim.printState(std::cout);
-        if (stepMode) {
-            std::cout << "[Enter = next cycle, q = run to end] " << std::flush;
-            std::string answer;
-            if (!std::getline(std::cin, answer) || answer == "q") stepMode = false;
-        }
-    }
-    if (trace) sim.printState(std::cout);
+    sim.run();
 
     printResults(sim);
     return 0;

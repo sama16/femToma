@@ -24,8 +24,6 @@ Build and run
   Console options:
     --start N        starting address of the program (default 0)
     --data FILE      initial memory: one "address value" per line
-    --trace          print RS / ROB / register status / registers every cycle
-    --step           same as --trace, waits for Enter after each cycle
     --config FILE    hardware organization (bonus #3), e.g. ..\Test\sample.cfg
     --max-cycles N   safety limit (default 100000)
   Use "-" as the program name to type/paste the program on standard input.
