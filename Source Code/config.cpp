@@ -1,115 +1,127 @@
-// config.cpp - bonus #3: variable hardware organization
+// config.cpp - bonus #3: change the hardware with a text file
 //
-// Reads a text file that changes the hardware, for example:
-//
+// Example file (Test/sample.cfg):
 //     # comment
 //     ROB      8
 //     LOAD     rs=2 cycles=4
 //     STORE    rs=1 cycles=2 mem=2
-//     BEQ      rs=2 cycles=1
-//     CALLRET  rs=1 cycles=1
-//     ADDSUB   rs=2 cycles=2
-//     NOR      rs=1 cycles=1
 //     MUL      rs=1 cycles=12
 //
-//   rs     = number of reservation stations of that unit
-//   cycles = execution cycles of that unit
-//   mem    = (STORE only) cycles to write memory during commit
+//   rs     = number of reservation stations
+//   cycles = execution cycles
+//   mem    = (STORE only) cycles to write memory at commit
 //
-// Any line can be left out: it keeps its default value from config.h.
+// A unit that is not in the file keeps its default value.
 #include "config.h"
 
-#include <cctype>
 #include <fstream>
 #include <sstream>
 
-// "addsub" -> "ADDSUB"
-static std::string upper(std::string s) {
-    for (size_t i = 0; i < s.size(); i++) s[i] = (char)toupper((unsigned char)s[i]);
+using namespace std;
+
+// "load" -> "LOAD"
+string makeUpper(string s) {
+    for (int i = 0; i < (int)s.size(); i++) {
+        s[i] = toupper(s[i]);
+    }
     return s;
 }
 
-// Reads a whole number >= 1. Returns false if the text is not one.
-static bool readCount(const std::string& text, int& value) {
-    try {
-        size_t used = 0;
-        value = std::stoi(text, &used);
-        return used == text.size() && value >= 1;
-    } catch (...) {
-        return false;
+// reads a whole number that is at least 1 (returns false if it is not)
+bool readPositive(const string& text, int& number) {
+    istringstream in(text);
+    string extra;
+    if (!(in >> number)) {
+        return false;  // not a number
     }
+    if (in >> extra) {
+        return false;  // something after the number, like "4x"
+    }
+    return number >= 1;
 }
 
-// Which unit has this name? Returns -1 if none.
-static int unitByName(const std::string& name) {
-    for (int u = 0; u < NUM_UNITS; u++)
-        if (upper(unitName((Unit)u)) == name) return u;
+// the unit with this name, or -1 if there is none
+int findUnit(const string& name) {
+    if (name == "LOAD") return UNIT_LOAD;
+    if (name == "STORE") return UNIT_STORE;
+    if (name == "BEQ") return UNIT_BEQ;
+    if (name == "CALLRET") return UNIT_CALLRET;
+    if (name == "ADDSUB") return UNIT_ADDSUB;
+    if (name == "NOR") return UNIT_NOR;
+    if (name == "MUL") return UNIT_MUL;
     return -1;
 }
 
-bool loadConfigFile(const std::string& path, HwConfig& config, std::string& error) {
-    std::ifstream file(path);
+bool loadConfigFile(const string& path, HwConfig& config, string& error) {
+    ifstream file(path);
     if (!file) {
         error = "cannot open " + path;
         return false;
     }
 
-    std::string line;
+    string line;
     int lineNumber = 0;
-    while (std::getline(file, line)) {
-        lineNumber++;
-        std::string where = "config line " + std::to_string(lineNumber) + ": ";
+
+    while (getline(file, line)) {
+        lineNumber = lineNumber + 1;
+        string where = "config line " + to_string(lineNumber) + ": ";
 
         // remove a comment
-        size_t hash = line.find('#');
-        if (hash != std::string::npos) line = line.substr(0, hash);
+        int hash = line.find('#');
+        if (hash != -1) {
+            line = line.substr(0, hash);
+        }
 
-        std::istringstream words(line);
-        std::string name;
-        if (!(words >> name)) continue;  // empty line
-        name = upper(name);
+        // the first word: ROB or a unit name
+        istringstream words(line);
+        string name;
+        if (!(words >> name)) {
+            continue;  // empty line
+        }
+        name = makeUpper(name);
 
-        // ROB 8
+        // "ROB 8"
         if (name == "ROB") {
-            std::string size;
-            if (!(words >> size) || !readCount(size, config.robSize)) {
+            string size;
+            words >> size;
+            if (!readPositive(size, config.robSize)) {
                 error = where + "expected ROB <size>, size >= 1";
                 return false;
             }
             continue;
         }
 
-        // LOAD rs=2 cycles=4
-        int unit = unitByName(name);
+        // "LOAD rs=2 cycles=4"
+        int unit = findUnit(name);
         if (unit == -1) {
-            error = where + "unknown unit '" + name +
-                    "' (use ROB, LOAD, STORE, BEQ, CALLRET, ADDSUB, NOR, MUL)";
+            error = where + "unknown unit '" + name + "' (use ROB, LOAD, STORE, BEQ, CALLRET, ADDSUB, NOR, MUL)";
             return false;
         }
 
-        std::string setting;
+        string setting;
         while (words >> setting) {
-            size_t equals = setting.find('=');
-            if (equals == std::string::npos) {
+            // split "cycles=4" into "cycles" and "4"
+            int equals = setting.find('=');
+            if (equals == -1) {
                 error = where + "expected key=value, got '" + setting + "'";
                 return false;
             }
-            std::string key = setting.substr(0, equals);
-            std::string value = setting.substr(equals + 1);
+            string key = setting.substr(0, equals);
+            string value = setting.substr(equals + 1);
 
             int number;
-            if (!readCount(value, number)) {
+            if (!readPositive(value, number)) {
                 error = where + "'" + key + "' must be a whole number >= 1";
                 return false;
             }
 
-            if (key == "rs")
+            if (key == "rs") {
                 config.units[unit].stations = number;
-            else if (key == "cycles")
+            } else if (key == "cycles") {
                 config.units[unit].execCycles = number;
-            else if (key == "mem" && unit == UNIT_STORE)
+            } else if (key == "mem" && unit == UNIT_STORE) {
                 config.storeMemCycles = number;
-            else {
+            } else {
                 error = where + "unknown setting '" + key + "' (use rs, cycles, or mem for STORE)";
                 return false;
             }
